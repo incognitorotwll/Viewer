@@ -74,8 +74,21 @@
                     <button class="btn btn-primary" id="fetchUserBtn">Fetch</button>
                 </div>
                 <div class="api-search-actions">
+                    <button class="btn btn-secondary" id="detectRangeBtn" title="Look up when this account was active">🗓️ Detect Range</button>
                     <button class="btn btn-secondary" id="saveDirBtn" style="display:none;">📁 Save to Folder</button>
                 </div>
+            </div>
+            <div class="date-range-row">
+                <div class="date-field">
+                    <label for="rangeFrom">From</label>
+                    <input type="date" id="rangeFrom" class="input-text" aria-label="Download activity from date">
+                </div>
+                <div class="date-field">
+                    <label for="rangeTo">To</label>
+                    <input type="date" id="rangeTo" class="input-text" aria-label="Download activity until date">
+                </div>
+                <button class="btn btn-secondary btn-small" id="clearRangeBtn" type="button">All time</button>
+                <span class="range-info" id="rangeInfo"></span>
             </div>
             <div id="apiProgress" class="api-progress" style="display:none;">
                 <span id="apiProgressText">Preparing...</span>

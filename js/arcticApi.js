@@ -1,38 +1,119 @@
 /**
- * Arctic Shift API client with pagination
- * Fetches posts and comments for a username
+ * Arctic Shift API client with pagination and optional date-range filtering.
+ * Fetches posts and comments for a username.
+ *
+ * API reference: https://github.com/ArthurHeitmann/arctic_shift/tree/master/api
+ * `after` / `before` accept epoch seconds, ISO dates, or relative offsets.
  */
 class ArcticApiClient {
     static BASE_URL = 'https://arctic-shift.photon-reddit.com/api';
     static DELAY_MS = 600; // Delay between paginated requests
+    static PAGE_LIMIT = 100;
+    static MAX_PAGES = 500;
 
     /**
-     * Fetch all posts and comments for a user
-     * @param {string} username - Reddit username (without u/)
-     * @param {function} onProgress - Callback with { posts, comments, total, currentType }
+     * Normalize a username (strip whitespace and the optional u/ prefix).
+     */
+    static cleanUsername(username) {
+        return String(username || '').trim().replace(/^u\//i, '').trim();
+    }
+
+    /**
+     * Look up a user's aggregate activity metadata.
+     * This is a single cheap request (no post/comment bodies) and is used to
+     * discover the range of an account's activity before downloading it.
+     *
+     * @param {string} username
+     * @returns {Promise<null|{author, id, numPosts, numComments, earliestPostAt,
+     *   earliestCommentAt, lastPostAt, lastCommentAt, firstActivity, lastActivity}>}
+     */
+    static async fetchUserSummary(username) {
+        const cleanUser = this.cleanUsername(username);
+        if (!cleanUser) throw new Error('Username is required');
+
+        const params = new URLSearchParams({ author: cleanUser, limit: 1 });
+        const response = await this._requestWithRetry(`${this.BASE_URL}/users/search?${params}`);
+        const row = ((response && response.data) || [])[0];
+        if (!row) return null;
+
+        const meta = row._meta || {};
+        const earliest = [meta.earliest_post_at, meta.earliest_comment_at]
+            .filter(v => typeof v === 'number' && v > 0);
+        const latest = [meta.last_post_at, meta.last_comment_at]
+            .filter(v => typeof v === 'number' && v > 0);
+
+        return {
+            author: row.author || cleanUser,
+            id: row.id || null,
+            numPosts: Number(meta.num_posts) || 0,
+            numComments: Number(meta.num_comments) || 0,
+            earliestPostAt: meta.earliest_post_at || null,
+            earliestCommentAt: meta.earliest_comment_at || null,
+            lastPostAt: meta.last_post_at || null,
+            lastCommentAt: meta.last_comment_at || null,
+            firstActivity: earliest.length ? Math.min(...earliest) : null,
+            lastActivity: latest.length ? Math.max(...latest) : null,
+            meta
+        };
+    }
+
+    /**
+     * Fetch all posts and comments for a user, optionally within a date range.
+     *
+     * @param {string} username - Reddit username (with or without u/)
+     * @param {object|function} [options] - { after, before, expectedPosts, expectedComments }
+     *   after/before are epoch seconds / ISO date strings. Both are optional.
+     * @param {function} [onProgress] - Callback with
+     *   { posts, comments, total, expectedTotal, currentType }
      * @returns {Promise<Array>} Normalized items
      */
-    static async fetchUserHistory(username, onProgress) {
-        const cleanUser = username.replace(/^u\//, '').trim();
+    static async fetchUserHistory(username, options = {}, onProgress) {
+        // Backwards compatibility: fetchUserHistory(name, onProgress)
+        if (typeof options === 'function') {
+            onProgress = options;
+            options = {};
+        }
+
+        const cleanUser = this.cleanUsername(username);
         if (!cleanUser) throw new Error('Username is required');
+
+        const range = {
+            after: options.after ?? null,
+            before: options.before ?? null
+        };
+        const expectedPosts = Number(options.expectedPosts) || 0;
+        const expectedComments = Number(options.expectedComments) || 0;
 
         const allItems = [];
         let postCount = 0;
         let commentCount = 0;
 
+        const report = (currentType) => {
+            if (!onProgress) return;
+            onProgress({
+                posts: postCount,
+                comments: commentCount,
+                total: postCount + commentCount,
+                expectedPosts,
+                expectedComments,
+                expectedTotal: expectedPosts + expectedComments,
+                currentType
+            });
+        };
+
         // Fetch posts
-        onProgress?.({ posts: 0, comments: 0, total: 0, currentType: 'posts' });
-        const posts = await this._paginatedFetch('posts', cleanUser, (count, total) => {
-            postCount = total;
-            onProgress?.({ posts: postCount, comments: commentCount, total: postCount + commentCount, currentType: 'posts' });
+        report('posts');
+        const posts = await this._paginatedFetch('posts', cleanUser, range, (count) => {
+            postCount = count;
+            report('posts');
         });
         allItems.push(...posts.map(p => CSVParser.normalizeItem(p)));
 
         // Fetch comments
-        onProgress?.({ posts: postCount, comments: 0, total: postCount, currentType: 'comments' });
-        const comments = await this._paginatedFetch('comments', cleanUser, (count, total) => {
-            commentCount = total;
-            onProgress?.({ posts: postCount, comments: commentCount, total: postCount + commentCount, currentType: 'comments' });
+        report('comments');
+        const comments = await this._paginatedFetch('comments', cleanUser, range, (count) => {
+            commentCount = count;
+            report('comments');
         });
         allItems.push(...comments.map(c => CSVParser.normalizeItem(c)));
 
@@ -40,23 +121,25 @@ class ArcticApiClient {
     }
 
     /**
-     * Paginate through search endpoint using created_utc cursor
+     * Paginate through a search endpoint using created_utc as an exclusive cursor.
+     * Duplicate ids are dropped defensively.
      */
-    static async _paginatedFetch(type, author, onProgress) {
+    static async _paginatedFetch(type, author, range = {}, onProgress) {
         const endpoint = `${this.BASE_URL}/${type}/search`;
         const allResults = [];
-        let after = null;
+        const seenIds = new Set();
+        let after = range.after;
+        let lastCursor = null;
         let page = 0;
-        const maxPages = 200; // Safety limit
-        const limitPerPage = 100; // Arctic Shift max is often 100 for search
 
-        while (page < maxPages) {
+        while (page < this.MAX_PAGES) {
             const params = new URLSearchParams({
                 author: author,
-                limit: limitPerPage,
+                limit: this.PAGE_LIMIT,
                 sort: 'asc' // oldest first for stable pagination
             });
-            if (after) params.set('after', after);
+            if (after !== null && after !== undefined && after !== '') params.set('after', after);
+            if (range.before) params.set('before', range.before);
 
             const url = `${endpoint}?${params}`;
             const response = await this._requestWithRetry(url);
@@ -64,33 +147,42 @@ class ArcticApiClient {
 
             if (data.length === 0) break;
 
-            allResults.push(...data);
-            onProgress?.(page, allResults.length);
+            for (const item of data) {
+                const key = item.id || item.name;
+                if (key && seenIds.has(key)) continue;
+                if (key) seenIds.add(key);
+                allResults.push(item);
+            }
+            onProgress?.(allResults.length);
 
-            // Get the created_utc of the last item for next page cursor
+            // A short page means we've reached the end (or the before bound).
+            if (data.length < this.PAGE_LIMIT) break;
+
             const lastItem = data[data.length - 1];
             const lastCreated = lastItem.created_utc || lastItem.created;
             if (!lastCreated) break;
 
-            // Use created_utc as the after cursor (epoch seconds)
+            // Safety: never loop on a cursor that doesn't advance.
+            if (String(lastCreated) === String(lastCursor)) break;
+            lastCursor = lastCreated;
+
+            // `after` is exclusive, so this advances past the last seen item.
             after = lastCreated;
             page++;
 
             // Delay between requests to be respectful
-            if (data.length === limitPerPage) {
-                await this._sleep(this.DELAY_MS);
-            } else {
-                break; // Last page
-            }
+            await this._sleep(this.DELAY_MS);
         }
 
         return allResults;
     }
 
     /**
-     * Request with retry on rate limit (429) and timeout
+     * Request with retry on rate limit (429), query timeouts (422) and network errors.
      */
     static async _requestWithRetry(url, maxRetries = 3) {
+        let lastError = null;
+
         for (let attempt = 0; attempt < maxRetries; attempt++) {
             try {
                 const response = await fetch(url, {
@@ -98,22 +190,85 @@ class ArcticApiClient {
                 });
 
                 if (response.status === 429) {
-                    const resetAt = response.headers.get('X-RateLimit-Reset-At');
-                    const waitMs = resetAt ? (parseInt(resetAt) * 1000 - Date.now()) : 5000;
-                    await this._sleep(Math.max(waitMs, 2000));
+                    lastError = new Error(
+                        'Arctic Shift is rate limiting requests. Please wait a moment and try again.'
+                    );
+                    if (attempt < maxRetries - 1) {
+                        await this._sleep(this._rateLimitWaitMs(response));
+                    }
                     continue;
                 }
 
                 if (!response.ok) {
-                    throw new Error(`Arctic Shift API error: ${response.status} ${response.statusText}`);
+                    const body = await this._readBody(response);
+                    const error = new Error(this._friendlyError(response.status, body));
+                    error.status = response.status;
+
+                    // Only timeouts (422) and server errors are worth retrying.
+                    const retryable = response.status === 422 || response.status >= 500;
+                    if (!retryable) throw error;
+
+                    lastError = error;
+                    if (attempt < maxRetries - 1) {
+                        await this._sleep(2000 * (attempt + 1));
+                    }
+                    continue;
                 }
 
                 return await response.json();
             } catch (err) {
-                if (attempt === maxRetries - 1) throw err;
-                await this._sleep(2000 * (attempt + 1)); // Exponential backoff
+                if (err && err.status) throw err; // non-retryable HTTP error
+                lastError = err;
+                if (attempt < maxRetries - 1) {
+                    await this._sleep(2000 * (attempt + 1)); // Linear backoff
+                }
             }
         }
+
+        throw lastError || new Error('Arctic Shift API request failed');
+    }
+
+    static async _readBody(response) {
+        try {
+            const text = await response.text();
+            try {
+                const parsed = JSON.parse(text);
+                return parsed && (parsed.error || parsed.message) ? String(parsed.error || parsed.message) : text;
+            } catch (e) {
+                return text;
+            }
+        } catch (e) {
+            return '';
+        }
+    }
+
+    static _friendlyError(status, body) {
+        const detail = String(body || '').trim();
+        const timedOut = status === 422 || /timeout|timed out/i.test(detail);
+
+        if (timedOut) {
+            return 'Arctic Shift timed out. Try a narrower date range, then fetch again.';
+        }
+        if (status === 404) {
+            return 'Arctic Shift could not find that user.';
+        }
+        if (status >= 500) {
+            return 'Arctic Shift is having trouble right now. Please try again shortly.';
+        }
+        return `Arctic Shift API error: ${status}${detail ? ` — ${detail}` : ''}`;
+    }
+
+    static _rateLimitWaitMs(response) {
+        const resetAt = response.headers.get('X-RateLimit-Reset-At');
+        if (resetAt) {
+            const waitMs = parseInt(resetAt, 10) * 1000 - Date.now();
+            return Math.max(waitMs + 250, 1000);
+        }
+        const resetIn = response.headers.get('X-RateLimit-Reset');
+        if (resetIn) {
+            return Math.max((parseInt(resetIn, 10) || 5) * 1000, 1000);
+        }
+        return 5000;
     }
 
     static _sleep(ms) {

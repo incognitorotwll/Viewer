@@ -1,0 +1,281 @@
+import { readFileSync, existsSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { JSDOM, ResourceLoader, VirtualConsole } from 'jsdom';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+const indexPath = path.join(root, 'index.html');
+
+/**
+ * Serve js/js and css files from disk for http://localhost URLs; stub out
+ * any remote resources (web fonts) so the tests stay offline and fast.
+ */
+class LocalLoader extends ResourceLoader {
+    fetch(url) {
+        const parsed = new URL(url);
+        if (parsed.hostname === 'localhost') {
+            const filePath = path.join(root, decodeURIComponent(parsed.pathname));
+            if (filePath.startsWith(root) && existsSync(filePath)) {
+                return Promise.resolve(readFileSync(filePath));
+            }
+        }
+        return Promise.resolve(Buffer.from(''));
+    }
+}
+
+async function createApp() {
+    const dom = await JSDOM.fromFile(indexPath, {
+        runScripts: 'dangerously',
+        resources: new LocalLoader(),
+        url: 'http://localhost/index.html',
+        pretendToBeVisual: true,
+        virtualConsole: new VirtualConsole()
+    });
+
+    await new Promise((resolve) => {
+        if (dom.window.document.readyState === 'complete') return resolve();
+        dom.window.addEventListener('load', resolve);
+    });
+
+    const { window } = dom;
+    const app = window.app;
+    assert.ok(app, 'app should initialize on DOMContentLoaded');
+
+    return { dom, window, app };
+}
+
+/** Normalize a raw Reddit object inside the page context. */
+function normalize(window, raw) {
+    window.__raw = raw;
+    return window.eval('CSVParser.normalizeItem(window.__raw)');
+}
+
+function makeItems(window) {
+    return [
+        normalize(window, {
+            id: 'p1', subreddit: 'news', title: 'Alpha post', selftext: 'hello world',
+            author: 'alice', score: 50, created_utc: 1700000000, num_comments: 2
+        }),
+        normalize(window, {
+            id: 'p2', subreddit: 'pics', title: 'Beta post', selftext: 'zzz',
+            author: 'alice', score: 1, created_utc: 1700001000
+        }),
+        normalize(window, {
+            id: 'c1', subreddit: 'news', body: 'A comment mentioning alpha',
+            author: 'alice', score: 5, created_utc: 1700002000, link_id: 't3_p1'
+        })
+    ];
+}
+
+/** Put data into the app without going through a file upload. */
+function loadItems(app, items) {
+    app.renderer.setData(items);
+    app.accumulatedData = items;
+    app.currentUser = 'alice';
+    app.showDashboard();
+    app.updateStats();
+    app.updateSubredditFilter();
+    app.updateUserBadge('alice');
+}
+
+const flush = () => new Promise((resolve) => setTimeout(resolve, 25));
+
+function click(window, element) {
+    element.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+}
+
+const cards = (window) => window.document.querySelectorAll('#activityFeed .activity-card');
+
+test('type chips filter the feed and show an active state', async () => {
+    const { window, app } = await createApp();
+    loadItems(app, makeItems(window));
+
+    assert.equal(cards(window).length, 3);
+
+    const commentChip = window.document.querySelector('.chip[data-type="Comment"]');
+    click(window, commentChip);
+
+    assert.equal(cards(window).length, 1);
+    assert.match(window.document.querySelector('#activityFeed').textContent, /A comment mentioning alpha/);
+    assert.ok(commentChip.classList.contains('chip-active'));
+
+    const allChip = window.document.querySelector('.chip[data-type="all"]');
+    assert.ok(!allChip.classList.contains('chip-active'));
+
+    click(window, allChip);
+    assert.equal(cards(window).length, 3);
+});
+
+test('sort buttons reorder by score and update the active state', async () => {
+    const { window, app } = await createApp();
+    loadItems(app, makeItems(window));
+
+    const scoreBtn = window.document.getElementById('sortScoreBtn');
+    const dateBtn = window.document.getElementById('sortDateBtn');
+
+    click(window, scoreBtn);
+    assert.ok(scoreBtn.classList.contains('active-sort'));
+    assert.ok(!dateBtn.classList.contains('active-sort'));
+
+    const scores = () => [...window.document.querySelectorAll('#activityFeed .score-number')]
+        .map(el => Number(el.textContent));
+    assert.deepEqual(scores(), [50, 5, 1]);
+
+    // Clicking again toggles to ascending
+    click(window, scoreBtn);
+    assert.deepEqual(scores(), [1, 5, 50]);
+});
+
+test('the top nav search mirrors the feed search', async () => {
+    const { window, app } = await createApp();
+    loadItems(app, makeItems(window));
+
+    const navSearch = window.document.getElementById('navSearchInput');
+    navSearch.value = 'beta';
+    navSearch.dispatchEvent(new window.Event('input', { bubbles: true }));
+
+    assert.equal(cards(window).length, 1);
+    assert.match(window.document.querySelector('#activityFeed').textContent, /Beta post/);
+    assert.equal(window.document.getElementById('searchInput').value, 'beta');
+
+    navSearch.value = '';
+    navSearch.dispatchEvent(new window.Event('input', { bubbles: true }));
+    assert.equal(cards(window).length, 3);
+});
+
+test('the user badge keeps its avatar markup', async () => {
+    const { window, app } = await createApp();
+    loadItems(app, makeItems(window));
+
+    const badge = window.document.getElementById('userBadge');
+    assert.equal(badge.querySelector('.user-badge-name').textContent, 'u/alice');
+    assert.ok(badge.querySelector('.user-badge-avatar'), 'avatar span must survive');
+    assert.equal(badge.style.display, 'inline-block');
+});
+
+test('fetching with a date range passes epoch bounds to the API client', async () => {
+    const { window, app } = await createApp();
+    const items = makeItems(window);
+
+    window.__stub = { items, summary: null, fetchArgs: null };
+    window.eval(`
+        ArcticApiClient.fetchUserHistory = async (username, options, onProgress) => {
+            window.__stub.fetchArgs = { username, options };
+            if (onProgress) onProgress({
+                posts: window.__stub.items.length, comments: 0,
+                total: window.__stub.items.length, expectedTotal: 0, currentType: 'posts'
+            });
+            return window.__stub.items;
+        };
+        ArcticApiClient.fetchUserSummary = async () => { throw new Error('should not be called'); };
+    `);
+
+    window.document.getElementById('rangeFrom').value = '2024-01-01';
+    window.document.getElementById('rangeTo').value = '2024-02-01';
+    window.document.getElementById('usernameSearchInput').value = 'u/alice';
+
+    click(window, window.document.getElementById('fetchUserBtn'));
+    await flush();
+
+    const args = window.__stub.fetchArgs;
+    assert.ok(args, 'fetch should have been requested');
+    assert.equal(args.username, 'alice');
+    assert.equal(args.options.after, Math.floor(new Date(2024, 0, 1).getTime() / 1000));
+    assert.equal(args.options.before, Math.floor(new Date(2024, 1, 2).getTime() / 1000));
+
+    assert.equal(cards(window).length, 3);
+    assert.match(window.document.getElementById('fileInfo').textContent, /selected date range/);
+});
+
+test('an all-time fetch uses the summary totals for progress', async () => {
+    const { window } = await createApp();
+    const items = makeItems(window);
+
+    window.__stub = {
+        items,
+        summary: { author: 'alice', numPosts: 2, numComments: 1, firstActivity: 1, lastActivity: 2 },
+        fetchArgs: null
+    };
+    window.eval(`
+        ArcticApiClient.fetchUserSummary = async () => window.__stub.summary;
+        ArcticApiClient.fetchUserHistory = async (username, options, onProgress) => {
+            window.__stub.fetchArgs = { username, options };
+            if (onProgress) onProgress({
+                posts: 2, comments: 1, total: 3,
+                expectedPosts: 2, expectedComments: 1, expectedTotal: 3,
+                currentType: 'comments'
+            });
+            return window.__stub.items;
+        };
+    `);
+
+    window.document.getElementById('usernameSearchInput').value = 'alice';
+    click(window, window.document.getElementById('fetchUserBtn'));
+    await flush();
+
+    const args = window.__stub.fetchArgs;
+    assert.equal(args.options.after, null);
+    assert.equal(args.options.before, null);
+    assert.equal(args.options.expectedPosts, 2);
+    assert.equal(args.options.expectedComments, 1);
+    assert.equal(cards(window).length, 3);
+});
+
+test('range detection fills the date inputs and reports the window', async () => {
+    const { window, app } = await createApp();
+
+    window.__stub = {
+        summary: {
+            author: 'alice', numPosts: 3, numComments: 4,
+            firstActivity: Date.UTC(2015, 4, 10) / 1000,
+            lastActivity: Date.UTC(2023, 10, 20) / 1000
+        }
+    };
+    window.eval(`
+        ArcticApiClient.fetchUserSummary = async () => window.__stub.summary;
+    `);
+
+    window.document.getElementById('usernameSearchInput').value = 'alice';
+    click(window, window.document.getElementById('detectRangeBtn'));
+    await flush();
+
+    assert.match(window.document.getElementById('rangeInfo').textContent, /3 posts, 4 comments/);
+    assert.equal(window.document.getElementById('rangeFrom').value, '2015-05-10');
+    assert.equal(window.document.getElementById('rangeTo').value, '2023-11-20');
+});
+
+test('an inverted date range is rejected before any request', async () => {
+    const { window, app } = await createApp();
+
+    window.__stub = { fetchArgs: null };
+    window.eval(`
+        ArcticApiClient.fetchUserHistory = async () => {
+            window.__stub.fetchArgs = 'called';
+            return [];
+        };
+    `);
+
+    window.document.getElementById('rangeFrom').value = '2024-05-01';
+    window.document.getElementById('rangeTo').value = '2024-01-01';
+    window.document.getElementById('usernameSearchInput').value = 'alice';
+
+    click(window, window.document.getElementById('fetchUserBtn'));
+    await flush();
+
+    assert.equal(window.__stub.fetchArgs, null);
+    assert.match(window.document.getElementById('fileInfo').textContent, /❌.*From.*before/s);
+});
+
+test('the "All time" button clears the selected range', async () => {
+    const { window } = await createApp();
+
+    window.document.getElementById('rangeFrom').value = '2020-01-01';
+    window.document.getElementById('rangeTo').value = '2021-01-01';
+    click(window, window.document.getElementById('clearRangeBtn'));
+
+    assert.equal(window.document.getElementById('rangeFrom').value, '');
+    assert.equal(window.document.getElementById('rangeTo').value, '');
+    assert.match(window.document.getElementById('rangeInfo').textContent, /all available activity/i);
+});

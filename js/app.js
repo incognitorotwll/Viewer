@@ -23,9 +23,15 @@ class RedditActivityApp {
         this.usernameSearchInput = document.getElementById('usernameSearchInput');
         this.fetchUserBtn = document.getElementById('fetchUserBtn');
         this.saveDirBtn = document.getElementById('saveDirBtn');
+        this.detectRangeBtn = document.getElementById('detectRangeBtn');
+        this.rangeFrom = document.getElementById('rangeFrom');
+        this.rangeTo = document.getElementById('rangeTo');
+        this.clearRangeBtn = document.getElementById('clearRangeBtn');
+        this.rangeInfo = document.getElementById('rangeInfo');
         this.apiProgress = document.getElementById('apiProgress');
         this.apiProgressText = document.getElementById('apiProgressText');
         this.apiProgressBar = document.getElementById('apiProgressBar');
+        this.navSearchInput = document.getElementById('navSearchInput');
         this.directoryHandle = null;
 
         // Stats elements
@@ -94,21 +100,33 @@ class RedditActivityApp {
             }
         });
 
-        // Filter buttons
-        document.querySelectorAll('.filter-btn[data-type]').forEach(btn => {
+        // Filter buttons (type chips)
+        document.querySelectorAll('.chip[data-type]').forEach(btn => {
             btn.addEventListener('click', () => {
-                document.querySelectorAll('.filter-btn[data-type]').forEach(b => b.classList.remove('active'));
-                btn.classList.add('active');
+                document.querySelectorAll('.chip[data-type]').forEach(b => b.classList.remove('chip-active'));
+                btn.classList.add('chip-active');
                 this.renderer.updateFilters({ type: btn.dataset.type });
                 this.updateStats();
             });
         });
 
-        // Search input
+        // Search input (main filter)
         this.searchInput.addEventListener('input', (e) => {
             this.renderer.updateFilters({ search: e.target.value });
+            if (this.navSearchInput && this.navSearchInput.value !== e.target.value) {
+                this.navSearchInput.value = e.target.value;
+            }
             this.updateStats();
         });
+
+        // Search input in the top nav mirrors the feed search
+        if (this.navSearchInput) {
+            this.navSearchInput.addEventListener('input', (e) => {
+                this.searchInput.value = e.target.value;
+                this.renderer.updateFilters({ search: e.target.value });
+                this.updateStats();
+            });
+        }
 
         // Subreddit filter
         this.subredditFilter.addEventListener('change', (e) => {
@@ -137,16 +155,129 @@ class RedditActivityApp {
 
         // Save to directory button
         this.saveDirBtn.addEventListener('click', () => this.saveToDirectory());
+
+        // Activity range controls
+        this.detectRangeBtn.addEventListener('click', () => this.detectActivityRange());
+        this.clearRangeBtn.addEventListener('click', () => this.clearDateRange());
     }
 
     updateSortButtons(activeField) {
-        document.querySelectorAll('.filter-btn[id^="sort"]').forEach(btn => {
+        document.querySelectorAll('.chip[id^="sort"]').forEach(btn => {
             btn.classList.remove('active-sort');
         });
         if (activeField === 'score') {
             this.sortScoreBtn.classList.add('active-sort');
         } else {
             this.sortDateBtn.classList.add('active-sort');
+        }
+    }
+
+    /**
+     * Read the selected date range and convert it to API bounds.
+     * Dates are interpreted in the user's local time zone.
+     * @returns {{after: number|null, before: number|null}}
+     */
+    readDateRange() {
+        const from = this.rangeFrom ? this.rangeFrom.value : '';
+        const to = this.rangeTo ? this.rangeTo.value : '';
+
+        const after = from ? this.localDayBoundary(from, false) : null;
+        const before = to ? this.localDayBoundary(to, true) : null;
+
+        if (after !== null && before !== null && after >= before) {
+            throw new Error('The "From" date must be before the "To" date.');
+        }
+
+        return { after, before };
+    }
+
+    /**
+     * Convert a YYYY-MM-DD input value to epoch seconds.
+     * endOfDay=true returns the start of the following day.
+     */
+    localDayBoundary(dateString, endOfDay) {
+        const parts = String(dateString).split('-').map(Number);
+        if (parts.length !== 3 || parts.some(isNaN)) return null;
+        const [year, month, day] = parts;
+        const date = new Date(year, month - 1, endOfDay ? day + 1 : day, 0, 0, 0, 0);
+        return Math.floor(date.getTime() / 1000);
+    }
+
+    /**
+     * Convert epoch seconds to a YYYY-MM-DD value for <input type="date">.
+     */
+    epochToDateInput(epochSeconds) {
+        if (!epochSeconds) return '';
+        const date = new Date(epochSeconds * 1000);
+        const pad = (n) => String(n).padStart(2, '0');
+        return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+    }
+
+    /**
+     * Human-readable date for range labels.
+     */
+    formatDisplayDate(epochSeconds) {
+        if (!epochSeconds) return 'unknown';
+        return new Date(epochSeconds * 1000).toLocaleDateString(undefined, {
+            year: 'numeric', month: 'short', day: 'numeric'
+        });
+    }
+
+    setRangeInfo(message, isActive = false) {
+        if (!this.rangeInfo) return;
+        this.rangeInfo.textContent = message || '';
+        this.rangeInfo.classList.toggle('range-info-active', !!isActive);
+    }
+
+    clearDateRange() {
+        if (this.rangeFrom) this.rangeFrom.value = '';
+        if (this.rangeTo) this.rangeTo.value = '';
+        this.setRangeInfo('Downloading all available activity');
+    }
+
+    /**
+     * Look up the account's activity window via the users/search endpoint.
+     * Cheap: one request, no post/comment bodies.
+     */
+    async detectActivityRange(options = {}) {
+        const username = this.usernameSearchInput.value.trim();
+        if (!username) {
+            if (!options.silent) this.setRangeInfo('Enter a username first', true);
+            return null;
+        }
+
+        const previousLabel = this.detectRangeBtn.textContent;
+        this.detectRangeBtn.disabled = true;
+        this.detectRangeBtn.textContent = '🗓️ Looking up...';
+
+        try {
+            const summary = await ArcticApiClient.fetchUserSummary(username);
+            if (!summary || (!summary.firstActivity && !summary.lastActivity)) {
+                this.setRangeInfo(`No activity found for u/${username.replace(/^u\//i, '')}`, true);
+                return null;
+            }
+
+            const label = `u/${summary.author} • active ${this.formatDisplayDate(summary.firstActivity)} → ` +
+                `${this.formatDisplayDate(summary.lastActivity)} • ` +
+                `${summary.numPosts} posts, ${summary.numComments} comments`;
+            this.setRangeInfo(label, true);
+
+            // Seed the date inputs with the detected window when they're empty.
+            if (this.rangeFrom && !this.rangeFrom.value && summary.firstActivity) {
+                this.rangeFrom.value = this.epochToDateInput(summary.firstActivity);
+            }
+            if (this.rangeTo && !this.rangeTo.value && summary.lastActivity) {
+                this.rangeTo.value = this.epochToDateInput(summary.lastActivity);
+            }
+
+            return summary;
+        } catch (err) {
+            console.warn('Range lookup failed:', err);
+            this.setRangeInfo(`Could not detect range: ${err.message}`, true);
+            return null;
+        } finally {
+            this.detectRangeBtn.disabled = false;
+            this.detectRangeBtn.textContent = previousLabel;
         }
     }
 
@@ -349,11 +480,12 @@ class RedditActivityApp {
         const singleUser = userArray[0];
 
         // Check if this is a different user than the current one
-        if (this.currentUser && this.currentUser !== singleUser) {
+        const previousUser = this.currentUser;
+        if (previousUser && previousUser !== singleUser) {
             // Different user detected - clear current data first
             this.clearData();
             // Show message that we're switching users
-            this.fileInfo.textContent = `🔄 Switching from u/${this.currentUser} to u/${singleUser}...`;
+            this.fileInfo.textContent = `🔄 Switching from u/${previousUser} to u/${singleUser}...`;
             this.fileInfo.className = 'file-info loading';
         }
 
@@ -406,7 +538,8 @@ class RedditActivityApp {
     }
 
     /**
-     * Fetch a user's entire history from Arctic Shift API
+     * Fetch a user's history from Arctic Shift API, optionally limited to
+     * the selected date range.
      */
     async fetchUserFromApi() {
         const username = this.usernameSearchInput.value.trim();
@@ -420,34 +553,56 @@ class RedditActivityApp {
             return;
         }
 
+        let range;
+        try {
+            range = this.readDateRange();
+        } catch (err) {
+            this.showError(err.message);
+            return;
+        }
+
+        const cleanUser = username.replace(/^u\//i, '').trim();
+        const hasRange = range.after !== null || range.before !== null;
+
         // Clear existing data first (single user only)
         this.clearData();
         this.isProcessing = true;
 
         // Show progress
         this.apiProgress.style.display = 'block';
-        this.apiProgressText.textContent = `Fetching history for u/${username.replace(/^u\//, '')}...`;
+        this.apiProgressText.textContent = `Fetching history for u/${cleanUser}...`;
         this.apiProgressBar.style.width = '0%';
 
         try {
-            const items = await ArcticApiClient.fetchUserHistory(username, (progress) => {
-                const label = progress.currentType === 'posts'
-                    ? `Fetching posts... (${progress.posts} found)`
-                    : `Fetching comments... (${progress.comments} found)`;
-                this.apiProgressText.textContent = `${label} — Total: ${progress.total} items`;
-                // Estimate progress: posts typically finish first
-                const estimatedTotal = progress.total > 0 ? progress.total : 1;
-                this.apiProgressBar.style.width = Math.min(90, (progress.total / (estimatedTotal * 1.2)) * 100) + '%';
-            });
+            // Best-effort summary so the progress bar has a real denominator.
+            // Skip it when a range is selected: totals would describe the whole account.
+            let summary = null;
+            if (!hasRange) {
+                try {
+                    summary = await ArcticApiClient.fetchUserSummary(cleanUser);
+                } catch (err) {
+                    console.warn('Could not load activity summary:', err);
+                }
+            }
+
+            const items = await ArcticApiClient.fetchUserHistory(cleanUser, {
+                after: range.after,
+                before: range.before,
+                expectedPosts: summary ? summary.numPosts : 0,
+                expectedComments: summary ? summary.numComments : 0
+            }, (progress) => this.updateApiProgress(progress));
 
             if (items.length === 0) {
-                this.showError(`No activity found for u/${username.replace(/^u\//, '')}`);
+                this.showError(hasRange
+                    ? `No activity found for u/${cleanUser} in the selected date range`
+                    : `No activity found for u/${cleanUser}`);
+                this.apiProgress.style.display = 'none';
                 return;
             }
 
             // Detect user from fetched data
             const detectedUser = this.detectUser(items);
-            this.currentUser = detectedUser || username.replace(/^u\//, '');
+            this.currentUser = detectedUser || cleanUser;
 
             // Set data
             this.renderer.setData(items);
@@ -464,17 +619,22 @@ class RedditActivityApp {
             // Update file info
             const posts = items.filter(i => i.Type === 'Post').length;
             const comments = items.filter(i => i.Type === 'Comment').length;
-            this.fileInfo.textContent = `✅ u/${this.currentUser} — ${items.length} items (${posts} posts, ${comments} comments) fetched from API`;
+            const rangeLabel = hasRange ? ' (selected date range)' : '';
+            this.fileInfo.textContent = `✅ u/${this.currentUser} — ${items.length} items ` +
+                `(${posts} posts, ${comments} comments) fetched from API${rangeLabel}`;
             this.fileInfo.className = 'file-info success';
 
             // Update upload status
+            const rangeDetail = hasRange
+                ? `🗓️ ${this.rangeFrom.value || 'earliest'} → ${this.rangeTo.value || 'latest'}`
+                : '🗓️ All available activity';
             this.uploadStatus.innerHTML = `
                 <div class="upload-status-item">
                     <span class="status-dot loaded"></span>
                     👤 u/${this.currentUser} — fetched via Arctic Shift API
                 </div>
                 <div class="upload-status-item" style="font-size:0.75rem;color:#6a7a9a;">
-                    📡 Data held in memory (not saved to disk)
+                    ${rangeDetail}
                 </div>
             `;
             this.uploadStatus.style.display = 'flex';
@@ -486,11 +646,36 @@ class RedditActivityApp {
 
         } catch (err) {
             console.error('API fetch error:', err);
-            this.showError(`API fetch failed: ${err.message}`);
+            this.showError(err.message);
             this.apiProgress.style.display = 'none';
         } finally {
             this.isProcessing = false;
         }
+    }
+
+    /**
+     * Render download progress. Uses the account's total activity count as the
+     * denominator when it is known, otherwise a conservative estimate.
+     */
+    updateApiProgress(progress) {
+        const label = progress.currentType === 'posts'
+            ? `Fetching posts... (${progress.posts} found)`
+            : `Fetching comments... (${progress.comments} found)`;
+
+        this.apiProgressText.textContent =
+            `${label} — ${progress.total} items downloaded`;
+
+        let percent;
+        if (progress.expectedTotal > 0) {
+            const done = progress.currentType === 'posts'
+                ? progress.posts
+                : progress.posts + progress.comments;
+            percent = Math.min(99, Math.round((done / progress.expectedTotal) * 100));
+        } else {
+            // Unknown total: approach 90% asymptotically.
+            percent = Math.min(90, Math.round((1 - 1 / (1 + progress.total / 200)) * 100));
+        }
+        this.apiProgressBar.style.width = percent + '%';
     }
 
     /**
@@ -537,10 +722,15 @@ class RedditActivityApp {
      * Update user badge in header
      */
     updateUserBadge(user) {
-        if (this.userBadge) {
+        if (!this.userBadge) return;
+        // Update the name span instead of replacing the badge's markup.
+        const name = this.userBadge.querySelector('.user-badge-name');
+        if (name) {
+            name.textContent = `u/${user}`;
+        } else {
             this.userBadge.textContent = `👤 u/${user}`;
-            this.userBadge.style.display = 'inline-block';
         }
+        this.userBadge.style.display = 'inline-block';
     }
 
     /**
@@ -638,7 +828,7 @@ class RedditActivityApp {
     showDashboard() {
         this.statsDashboard.style.display = 'grid';
         this.filtersSection.style.display = 'block';
-        this.sortDateBtn.classList.add('active-sort');
+        this.updateSortButtons(this.renderer.filters.sortBy);
     }
 
     showError(message) {

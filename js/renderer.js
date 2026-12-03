@@ -67,9 +67,18 @@ class ActivityRenderer {
                 return this.sortAscending ? scoreA - scoreB : scoreB - scoreA;
             });
         } else {
+            // Sort on the numeric timestamp when available; parsing the
+            // displayed string is unreliable across browsers.
+            const timestampOf = (item) => {
+                if (typeof item._ts === 'number') return item._ts;
+                if (typeof CSVParser !== 'undefined' && CSVParser.toEpochSeconds) {
+                    return CSVParser.toEpochSeconds(item['Date & Time (UTC)']) || 0;
+                }
+                return 0;
+            };
             this.filteredData.sort((a, b) => {
-                const dateA = new Date(a['Date & Time (UTC)'] || 0);
-                const dateB = new Date(b['Date & Time (UTC)'] || 0);
+                const dateA = timestampOf(a);
+                const dateB = timestampOf(b);
                 return this.sortAscending ? dateA - dateB : dateB - dateA;
             });
         }

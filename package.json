@@ -1,0 +1,12 @@
+{
+  "name": "reddit-activity-viewer",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Static Reddit activity viewer for Arctic Shift exports and API data",
+  "scripts": {
+    "test": "node --test --test-isolation=none tests/"
+  },
+  "devDependencies": {
+    "jsdom": "^27.4.0"
+  }
+}

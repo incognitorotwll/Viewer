@@ -245,6 +245,37 @@ body {
     border-color: var(--color-border-strong);
 }
 .btn-secondary:hover { background: var(--color-hover); }
+.btn-small { padding: 6px 12px; font-size: 12px; }
+
+/* ---------- Date range ---------- */
+.date-range-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    align-items: flex-end;
+    margin-top: 12px;
+}
+.date-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+.date-field label {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--color-text-muted);
+}
+.date-field .input-text { padding: 6px 10px; }
+.range-info {
+    font-size: 12px;
+    color: var(--color-text-muted);
+    flex: 1;
+    min-width: 200px;
+    align-self: center;
+}
+.range-info.range-info-active { color: var(--color-primary); }
 
 /* ---------- Upload section ---------- */
 .upload-section { margin-bottom: 20px; }
