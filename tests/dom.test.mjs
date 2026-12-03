@@ -279,3 +279,65 @@ test('the "All time" button clears the selected range', async () => {
     assert.equal(window.document.getElementById('rangeTo').value, '');
     assert.match(window.document.getElementById('rangeInfo').textContent, /all available activity/i);
 });
+
+test('saving writes both the raw JSONL and the cleaned text file', async () => {
+    const { window, app } = await createApp();
+    loadItems(app, makeItems(window));
+
+    window.__saved = [];
+    window.eval(`
+        window.showDirectoryPicker = async () => ({
+            name: 'Downloads',
+            getFileHandle: async (name) => ({
+                createWritable: async () => ({
+                    write: async (content) => { window.__saved.push({ name, content }); },
+                    close: async () => {}
+                })
+            })
+        });
+    `);
+
+    await app.saveToDirectory();
+
+    assert.equal(window.__saved.length, 2);
+    const raw = window.__saved.find(f => f.name.endsWith('.jsonl'));
+    const clean = window.__saved.find(f => f.name.endsWith('_clean.txt'));
+    assert.ok(raw, 'raw JSONL file should be written');
+    assert.ok(clean, 'cleaned text file should be written');
+
+    assert.match(raw.name, /^reddit_alice_\d+\.jsonl$/);
+    assert.match(clean.name, /^reddit_alice_\d+_clean\.txt$/);
+
+    assert.equal(raw.content.trim().split('\n').length, 3);
+
+    assert.match(clean.content, /POSTS \(2\)/);
+    assert.match(clean.content, /COMMENTS \(1\)/);
+    assert.ok(clean.content.indexOf('POSTS') < clean.content.indexOf('COMMENTS'));
+
+    // Newest post (p2) before oldest (p1)
+    assert.ok(clean.content.indexOf('Beta post') < clean.content.indexOf('Alpha post'));
+
+    // Metadata stripped
+    assert.ok(!clean.content.includes('alice'));
+    assert.ok(!clean.content.includes('r/news'));
+
+    assert.match(window.document.getElementById('fileInfo').textContent, /Saved 2 files/);
+});
+
+test('saving falls back to two downloads without the directory picker', async () => {
+    const { window, app } = await createApp();
+    loadItems(app, makeItems(window));
+
+    const downloads = [];
+    window.URL.createObjectURL = () => 'blob:test';
+    window.URL.revokeObjectURL = () => {};
+    window.HTMLAnchorElement.prototype.click = function () {
+        downloads.push({ name: this.download, href: this.href });
+    };
+
+    await app.saveToDirectory();
+
+    assert.equal(downloads.length, 2);
+    assert.ok(downloads.some(d => d.name.endsWith('.jsonl')));
+    assert.ok(downloads.some(d => d.name.endsWith('_clean.txt')));
+});

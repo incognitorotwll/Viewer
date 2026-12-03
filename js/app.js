@@ -679,11 +679,30 @@ class RedditActivityApp {
     }
 
     /**
-     * Save accumulated data to a user-selected directory using File System Access API
+     * Save the loaded activity as two files:
+     *   1. raw Arctic Shift JSONL (unchanged)
+     *   2. a stripped, human-readable text file: date/time, upvotes, content,
+     *      split into POSTS then COMMENTS, newest first.
+     * Uses the File System Access API when available, otherwise two downloads.
      */
     async saveToDirectory() {
         if (this.accumulatedData.length === 0) {
             this.showError('No data to save');
+            return;
+        }
+
+        const stamp = Date.now();
+        const names = ActivityExporter.filenames(this.currentUser, stamp);
+        const rawText = ActivityExporter.buildRawJsonl(this.accumulatedData);
+        const cleanText = ActivityExporter.buildCleanText(this.accumulatedData);
+
+        // Fallback for browsers without showDirectoryPicker
+        if (typeof window.showDirectoryPicker !== 'function') {
+            this.downloadTextFile(names.raw, rawText);
+            this.downloadTextFile(names.clean, cleanText);
+            this.fileInfo.textContent =
+                `💾 Downloaded 2 files: ${names.raw} (raw JSONL) + ${names.clean} (cleaned text)`;
+            this.fileInfo.className = 'file-info success';
             return;
         }
 
@@ -695,17 +714,12 @@ class RedditActivityApp {
             });
             this.directoryHandle = dirHandle;
 
-            const filename = `reddit_${this.currentUser}_${Date.now()}.jsonl`;
-            const fileHandle = await dirHandle.getFileHandle(filename, { create: true });
-            const writable = await fileHandle.createWritable();
+            await this.writeTextFile(dirHandle, names.raw, rawText);
+            await this.writeTextFile(dirHandle, names.clean, cleanText);
 
-            // Write as JSON Lines
-            for (const item of this.accumulatedData) {
-                await writable.write(JSON.stringify(item._raw || item) + '\n');
-            }
-            await writable.close();
-
-            this.fileInfo.textContent = `💾 Saved ${this.accumulatedData.length} items to ${filename}`;
+            this.fileInfo.textContent =
+                `💾 Saved 2 files to ${dirHandle.name || 'folder'}: ` +
+                `${names.raw} (raw JSONL) + ${names.clean} (cleaned text)`;
             this.fileInfo.className = 'file-info success';
 
         } catch (err) {
@@ -716,6 +730,32 @@ class RedditActivityApp {
             console.error('Save error:', err);
             this.showError(`Save failed: ${err.message}`);
         }
+    }
+
+    /**
+     * Write a string to a file handle inside a directory handle.
+     */
+    async writeTextFile(dirHandle, filename, content) {
+        const fileHandle = await dirHandle.getFileHandle(filename, { create: true });
+        const writable = await fileHandle.createWritable();
+        await writable.write(content);
+        await writable.close();
+    }
+
+    /**
+     * Trigger a normal browser download (fallback path).
+     */
+    downloadTextFile(filename, content) {
+        const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = filename;
+        anchor.style.display = 'none';
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
 
     /**
