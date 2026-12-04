@@ -677,8 +677,12 @@ body {
     padding: 1px 8px;
     border-radius: var(--radius-pill);
 }
-.card-author { font-size: 12px; color: var(--color-text-muted); }
-.card-author .author-name { color: var(--color-text); font-weight: 600; }
+.card-author-inline {
+    font-size: 11px;
+    color: var(--color-text-muted);
+    white-space: nowrap;
+}
+.card-author-inline::before { content: '·'; margin-right: 4px; color: var(--color-text-subtle); }
 .card-time { font-size: 11px; color: var(--color-text-subtle); }
 .card-score-display {
     display: inline-flex;

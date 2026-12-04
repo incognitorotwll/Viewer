@@ -350,6 +350,9 @@ class RedditActivityApp {
         const errors = [];
         const fileResults = [];
 
+        // Any new upload replaces whatever is currently loaded.
+        this.clearData();
+
         this.isProcessing = true;
 
         // Show loading status

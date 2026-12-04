@@ -127,11 +127,11 @@ class ActivityRenderer {
                                 ${isPost ? '📰' : '💬'} ${type}
                             </span>
                             <span class="card-subreddit">r/${this.escapeHtml(subreddit)}</span>
+                            <span class="card-author-inline" title="Posted by u/${this.escapeHtml(author)}">u/${this.escapeHtml(author)}</span>
                             ${flair ? `<span class="card-flair" title="${this.escapeHtml(flair)}">${this.escapeHtml(flair)}</span>` : ''}
                             ${domain ? `<span class="card-domain">${this.escapeHtml(domain)}</span>` : ''}
                         </div>
                         <div class="card-header-right">
-                            <span class="card-author">by <span class="author-name">u/${this.escapeHtml(author)}</span></span>
                             <span class="card-time">🕒 ${this.escapeHtml(timestamp)}</span>
                             <span class="card-score-display">
                                 <span class="upvote-icon">⬆️</span>

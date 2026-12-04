@@ -421,3 +421,41 @@ test('uploading a multi-author JSONL file works end to end', async () => {
     assert.match(window.document.getElementById('userBadge').textContent, /3 authors/);
     assert.match(window.document.getElementById('fileInfo').textContent, /dump/);
 });
+
+test('each card shows the poster next to the subreddit', async () => {
+    const { window, app } = await createApp();
+    loadItems(app, makeItems(window));
+
+    const card = window.document.querySelector('#activityFeed .activity-card');
+    const subreddit = card.querySelector('.card-subreddit');
+    const author = card.querySelector('.card-author-inline');
+
+    assert.ok(subreddit, 'subreddit label should exist');
+    assert.ok(author, 'author should be shown next to the subreddit');
+    assert.match(author.textContent, /^u\/alice$/);
+    assert.equal(author.parentElement, subreddit.parentElement);
+    assert.equal(card.querySelector('.card-author'), null, 'old right-side author removed');
+});
+
+test('a new upload wipes the previously loaded dataset', async () => {
+    const { window, app } = await createApp();
+    loadItems(app, makeItems(window)); // alice, 3 items
+    assert.equal(cards(window).length, 3);
+
+    const raw = [
+        { id: 'z1', subreddit: 'pics', title: 'Zed one', selftext: '', author: 'zed', score: 1, created_utc: 1700000000 },
+        { id: 'z2', subreddit: 'pics', title: 'Zed two', selftext: '', author: 'yan', score: 2, created_utc: 1700000100 }
+    ];
+    const file = new window.File([raw.map(o => JSON.stringify(o)).join('\n')], 'r_pics.jsonl',
+        { type: 'application/jsonl' });
+
+    app.handleFiles([file]);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    assert.equal(cards(window).length, 2);
+    assert.equal(app.accumulatedData.length, 2);
+    assert.equal(app.filesLoaded.length, 1);
+    assert.equal(app.filesLoaded[0], 'r_pics.jsonl');
+    assert.equal(app.currentUser, null);
+    assert.match(window.document.getElementById('userBadge').textContent, /r\/pics/);
+});
