@@ -1,8 +1,9 @@
 # Reddit Activity Viewer
 
-A zero-build static page for browsing a Reddit account's posts and comments. It can
-load Arctic Shift exports you already downloaded, or fetch an account directly from
-the [Arctic Shift API](https://github.com/ArthurHeitmann/arctic_shift/tree/master/api).
+A zero-build static page for browsing a Reddit account's or subreddit's posts and
+comments. It can load Arctic Shift exports you already downloaded, or fetch an
+account directly from the
+[Arctic Shift API](https://github.com/ArthurHeitmann/arctic_shift/tree/master/api).
 
 Everything runs in the browser — no backend, no bundler.
 
@@ -19,11 +20,14 @@ Then open `index.html` through that server. Serving over HTTP (rather than openi
 
 ## Features
 
-- **Upload** `.jsonl` / `.json` / `.txt` / `.csv` Arctic Shift exports (multiple files,
-  one user at a time).
+- **Upload** `.jsonl` / `.json` / `.txt` / `.csv` Arctic Shift exports — user exports
+  (one dominant author) and subreddit dumps (many authors) both work.
 - **Fetch by username** from the Arctic Shift API.
 - **Date range** — set `From` / `To` to download only activity inside that window.
   Dates use your local time zone; empty fields mean "no bound".
+- **Request progress** — for ranged downloads, the bar shows requests completed out
+  of an estimated total (computed from aggregate counts). The estimate is
+  display-only; it never bounds, trims or stops a download.
 - **Detect Range** — one cheap call to `/api/users/search` returns the account's
   earliest/latest post and comment, plus post/comment totals, and seeds the date
   inputs with that window.
@@ -71,10 +75,11 @@ The suite uses Node's test runner and jsdom:
 
 - `tests/parser.test.mjs` — JSONL / JSON / CSV parsing, quoted fields, CRLF,
   export round-trips.
-- `tests/api.test.mjs` — pagination, date-range parameters, retry behaviour
-  (network calls are stubbed).
+- `tests/api.test.mjs` — pagination, date-range parameters, range counts, request
+  accounting and retry behaviour (network calls are stubbed).
 - `tests/dom.test.mjs` — real DOM: filter chips, sorting, nav search, badge markup,
-  date-range plumbing, range detection and validation.
+  date-range plumbing, range detection, progress labels and subreddit dumps.
+- `tests/export.test.mjs` — raw JSONL and metadata-stripped text exports.
 
 ## Notes and limitations
 
@@ -85,5 +90,7 @@ The suite uses Node's test runner and jsdom:
   skipped — negligible for normal accounts.
 - `/api/users/search` metadata is updated infrequently, so detected totals/ranges can
   lag behind live data.
-- The viewer holds one user's data at a time; loading files from a different user
-  replaces the current session.
+- Request counts come from the aggregate endpoints and are estimates; they can be
+  underreported and are used for the progress display only.
+- The viewer shows one dataset at a time (a user export or a subreddit dump);
+  loading new files replaces the current session.

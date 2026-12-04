@@ -159,8 +159,12 @@ test('fetching with a date range passes epoch bounds to the API client', async (
     const { window, app } = await createApp();
     const items = makeItems(window);
 
-    window.__stub = { items, summary: null, fetchArgs: null };
+    window.__stub = { items, summary: null, fetchArgs: null, countArgs: null };
     window.eval(`
+        ArcticApiClient.countActivityInRange = async (username, range) => {
+            window.__stub.countArgs = { username, range };
+            return { posts: 1, comments: 1 };
+        };
         ArcticApiClient.fetchUserHistory = async (username, options, onProgress) => {
             window.__stub.fetchArgs = { username, options };
             if (onProgress) onProgress({
@@ -185,8 +189,43 @@ test('fetching with a date range passes epoch bounds to the API client', async (
     assert.equal(args.options.after, Math.floor(new Date(2024, 0, 1).getTime() / 1000));
     assert.equal(args.options.before, Math.floor(new Date(2024, 1, 2).getTime() / 1000));
 
+    // Counting is display-only: the download bounds passed to the fetch are
+    // exactly the dates the user entered.
+    assert.equal(window.__stub.countArgs.range.after, args.options.after);
+    assert.equal(window.__stub.countArgs.range.before, args.options.before);
+    assert.equal(args.options.after, Math.floor(new Date(2024, 0, 1).getTime() / 1000));
+    assert.equal(args.options.before, Math.floor(new Date(2024, 1, 2).getTime() / 1000));
+
     assert.equal(cards(window).length, 3);
     assert.match(window.document.getElementById('fileInfo').textContent, /selected date range/);
+});
+
+test('progress shows requests made versus requests required', async () => {
+    const { window, app } = await createApp();
+
+    app.updateApiProgress({
+        posts: 120, comments: 0, total: 120,
+        expectedPosts: 250, expectedComments: 100,
+        requestsMade: 2, currentType: 'posts'
+    });
+
+    const text = window.document.getElementById('apiProgressText').textContent;
+    assert.match(text, /2 of 4 requests/); // ceil(250/100) + ceil(100/100)
+    assert.match(text, /120 items/);
+});
+
+test('progress falls back to a request count when totals are unknown', async () => {
+    const { window, app } = await createApp();
+
+    app.updateApiProgress({
+        posts: 40, comments: 0, total: 40,
+        expectedPosts: 0, expectedComments: 0,
+        requestsMade: 3, currentType: 'comments'
+    });
+
+    const text = window.document.getElementById('apiProgressText').textContent;
+    assert.match(text, /3 requests/);
+    assert.ok(!text.includes(' of '));
 });
 
 test('an all-time fetch uses the summary totals for progress', async () => {
@@ -340,4 +379,45 @@ test('saving falls back to two downloads without the directory picker', async ()
     assert.equal(downloads.length, 2);
     assert.ok(downloads.some(d => d.name.endsWith('.jsonl')));
     assert.ok(downloads.some(d => d.name.endsWith('_clean.txt')));
+});
+
+test('multi-author data loads as a subreddit dump', async () => {
+    const { window, app } = await createApp();
+    const items = [
+        normalize(window, { id: 'a1', subreddit: 'news', title: 'One', selftext: '', author: 'alice', score: 1, created_utc: 1700000000 }),
+        normalize(window, { id: 'b1', subreddit: 'news', title: 'Two', selftext: '', author: 'bob', score: 2, created_utc: 1700000100 }),
+        normalize(window, { id: 'c1', subreddit: 'news', body: 'Three', author: 'carol', score: 3, created_utc: 1700000200 })
+    ];
+
+    const summary = app.summarizeDataset(items);
+    assert.equal(summary.isSingleUser, false);
+    assert.equal(summary.authorCount, 3);
+    assert.equal(summary.topSubreddit, 'news');
+
+    app.finishProcessing(items, [], [{ file: 'r_news.jsonl', count: 3, summary }]);
+
+    assert.equal(cards(window).length, 3);
+    const badge = window.document.getElementById('userBadge');
+    assert.match(badge.querySelector('.user-badge-name').textContent, /r\/news . 3 authors/);
+    assert.match(window.document.getElementById('fileInfo').textContent, /dump/);
+    assert.match(window.document.getElementById('uploadStatus').textContent, /3 authors/);
+});
+
+test('uploading a multi-author JSONL file works end to end', async () => {
+    const { window, app } = await createApp();
+
+    const raw = [
+        { id: 'x1', subreddit: 'pics', title: 'First', selftext: '', author: 'alice', score: 1, created_utc: 1700000000 },
+        { id: 'x2', subreddit: 'pics', title: 'Second', selftext: '', author: 'bob', score: 2, created_utc: 1700000100 },
+        { id: 'x3', subreddit: 'pics', body: 'Third', author: 'carol', score: 3, created_utc: 1700000200 }
+    ];
+    const file = new window.File([raw.map(o => JSON.stringify(o)).join('\n')], 'r_pics.jsonl',
+        { type: 'application/jsonl' });
+
+    app.handleFiles([file]);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    assert.equal(cards(window).length, 3);
+    assert.match(window.document.getElementById('userBadge').textContent, /3 authors/);
+    assert.match(window.document.getElementById('fileInfo').textContent, /dump/);
 });

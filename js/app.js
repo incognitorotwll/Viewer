@@ -44,9 +44,10 @@ class RedditActivityApp {
         // Activity feed
         this.activityFeed = document.getElementById('activityFeed');
 
-        // Data store - only one user at a time
+        // Data store - one user's activity or a subreddit dump at a time
         this.accumulatedData = [];
         this.currentUser = null;
+        this.currentSubreddit = null;
         this.filesLoaded = [];
         this.isProcessing = false;
 
@@ -282,78 +283,58 @@ class RedditActivityApp {
     }
 
     /**
-     * Detect the primary user from a dataset
-     * Returns the most common author, or null if none
+     * Describe a dataset. User exports have one dominant author; subreddit
+     * dumps contain many authors and are identified by their top subreddit.
      */
-    detectUser(data) {
-        if (!data || data.length === 0) return null;
+    summarizeDataset(data) {
+        const authorCounts = new Map();
+        const subredditCounts = new Map();
 
-        const authorCounts = {};
-        for (const item of data) {
-            const author = item.Author || item.author || 'unknown';
+        for (const item of data || []) {
+            const author = String(item.Author || '');
+            const subreddit = String(item.Subreddit || '');
+
+            if (subreddit) {
+                subredditCounts.set(subreddit, (subredditCounts.get(subreddit) || 0) + 1);
+            }
             if (author && author !== 'unknown' && author !== '[deleted]') {
-                authorCounts[author] = (authorCounts[author] || 0) + 1;
+                authorCounts.set(author, (authorCounts.get(author) || 0) + 1);
             }
         }
 
-        // Find the most common author
-        let maxCount = 0;
-        let primaryAuthor = null;
-        for (const [author, count] of Object.entries(authorCounts)) {
-            if (count > maxCount) {
-                maxCount = count;
-                primaryAuthor = author;
+        const topOf = (map) => {
+            let name = null;
+            let count = 0;
+            for (const [key, value] of map) {
+                if (value > count) {
+                    name = key;
+                    count = value;
+                }
             }
-        }
+            return { name, count };
+        };
 
-        // Only return if the author appears in at least 50% of items
-        if (maxCount >= data.length * 0.3) {
-            return primaryAuthor;
-        }
+        const author = topOf(authorCounts);
+        const subreddit = topOf(subredditCounts);
+        const attributed = [...authorCounts.values()].reduce((sum, n) => sum + n, 0);
+        const share = attributed ? author.count / attributed : 0;
 
-        // If there are multiple authors, return the most common one
-        return primaryAuthor;
+        return {
+            topAuthor: author.name,
+            topAuthorCount: author.count,
+            authorShare: share,
+            topSubreddit: subreddit.name,
+            topSubredditCount: subreddit.count,
+            authorCount: authorCounts.size,
+            subredditCount: subredditCounts.size,
+            // One author owning >= 80% of the items = a user export
+            isSingleUser: share >= 0.8
+        };
     }
 
     /**
-     * Check if a file contains data from a single user
-     */
-    isSingleUserFile(data) {
-        if (!data || data.length === 0) return false;
-
-        const authorCounts = {};
-        for (const item of data) {
-            const author = item.Author || item.author || 'unknown';
-            if (author && author !== 'unknown' && author !== '[deleted]') {
-                authorCounts[author] = (authorCounts[author] || 0) + 1;
-            }
-        }
-
-        const authors = Object.keys(authorCounts);
-        if (authors.length === 0) return false;
-
-        // Check if one author dominates (at least 80% of items)
-        const totalItems = data.length;
-        const maxCount = Math.max(...Object.values(authorCounts));
-        return maxCount / totalItems >= 0.8;
-    }
-
-    /**
-     * Get all unique users from a dataset
-     */
-    getUsersInData(data) {
-        const users = new Set();
-        for (const item of data) {
-            const author = item.Author || item.author || 'unknown';
-            if (author && author !== 'unknown' && author !== '[deleted]') {
-                users.add(author);
-            }
-        }
-        return Array.from(users);
-    }
-
-    /**
-     * Handle multiple files uploaded at once with strict user verification
+     * Handle one or more uploaded files. Files may be user exports or
+     * subreddit dumps; multiple authors are allowed.
      */
     handleFiles(fileList) {
         if (this.isProcessing) {
@@ -366,9 +347,8 @@ class RedditActivityApp {
         const totalFiles = files.length;
         let processed = 0;
         let allData = [];
-        let errors = [];
-        let fileResults = [];
-        let detectedUsers = new Set();
+        const errors = [];
+        const fileResults = [];
 
         this.isProcessing = true;
 
@@ -385,24 +365,15 @@ class RedditActivityApp {
                 if (error) {
                     errors.push({ file: fileName, error: error });
                 } else if (data && data.length > 0) {
-                    // Check if this file contains data from a single user
-                    if (!this.isSingleUserFile(data)) {
-                        const users = this.getUsersInData(data);
-                        errors.push({
-                            file: fileName,
-                            error: `File contains data from multiple users: ${users.join(', ')}`
-                        });
-                    } else {
-                        const user = this.detectUser(data);
-                        if (user) {
-                            detectedUsers.add(user);
-                            fileResults.push({ file: fileName, count: data.length, user: user });
-                            allData = allData.concat(data);
-                            this.filesLoaded.push(fileName);
-                        } else {
-                            errors.push({ file: fileName, error: 'Could not detect user in file' });
-                        }
-                    }
+                    fileResults.push({
+                        file: fileName,
+                        count: data.length,
+                        summary: this.summarizeDataset(data)
+                    });
+                    allData = allData.concat(data);
+                    this.filesLoaded.push(fileName);
+                } else {
+                    errors.push({ file: fileName, error: 'No Reddit items found in file' });
                 }
 
                 // Update progress
@@ -410,7 +381,7 @@ class RedditActivityApp {
 
                 // When all files are processed
                 if (processed === totalFiles) {
-                    this.finishProcessing(allData, errors, fileResults, detectedUsers);
+                    this.finishProcessing(allData, errors, fileResults);
                 }
             });
         }
@@ -439,9 +410,10 @@ class RedditActivityApp {
     }
 
     /**
-     * Finish processing with strict user verification
+     * Finish processing. User exports and subreddit dumps are both accepted;
+     * a subreddit dump is simply a dataset without one dominant author.
      */
-    finishProcessing(allData, errors, fileResults, detectedUsers) {
+    finishProcessing(allData, errors, fileResults) {
         this.isProcessing = false;
 
         if (allData.length === 0) {
@@ -452,50 +424,18 @@ class RedditActivityApp {
             return;
         }
 
-        // Check if all files belong to the same user
-        const userArray = Array.from(detectedUsers);
+        const summary = this.summarizeDataset(allData);
 
-        // Find files that didn't have a detected user (shouldn't happen if we checked above)
-        const undetectedFiles = fileResults.filter(r => !r.user);
-        if (undetectedFiles.length > 0) {
-            this.showError(`Some files couldn't be matched to a user: ${undetectedFiles.map(f => f.file).join(', ')}`);
-            return;
-        }
-
-        // Check if we have multiple users
-        if (userArray.length > 1) {
-            // Clear any existing data first
-            this.clearData();
-
-            // Show error with list of users found
-            const userList = userArray.map(u => `u/${u}`).join(', ');
-            this.showError(`Files belong to different users: ${userList}. Please upload files from a single user only.`);
-
-            // Log the issue
-            console.warn('Multiple users detected:', userArray, fileResults);
-            return;
-        }
-
-        // Single user detected
-        const singleUser = userArray[0];
-
-        // Check if this is a different user than the current one
-        const previousUser = this.currentUser;
-        if (previousUser && previousUser !== singleUser) {
-            // Different user detected - clear current data first
-            this.clearData();
-            // Show message that we're switching users
-            this.fileInfo.textContent = `🔄 Switching from u/${previousUser} to u/${singleUser}...`;
-            this.fileInfo.className = 'file-info loading';
-        }
-
-        // Store the current user
-        this.currentUser = singleUser;
+        this.currentUser = summary.isSingleUser ? summary.topAuthor : null;
+        this.currentSubreddit = summary.isSingleUser ? null : summary.topSubreddit;
 
         // Build file breakdown for display
-        let fileBreakdown = fileResults.map(r =>
-            `${r.file}: ${r.count} items (u/${r.user})`
-        ).join(' • ');
+        const fileBreakdown = fileResults.map(r => {
+            const who = r.summary && r.summary.isSingleUser
+                ? `u/${r.summary.topAuthor}`
+                : `${r.summary ? r.summary.authorCount : 0} authors`;
+            return `${r.file}: ${r.count} items (${who})`;
+        }).join(' • ');
 
         // Set data in renderer
         this.renderer.setData(allData);
@@ -505,7 +445,11 @@ class RedditActivityApp {
         this.showDashboard();
         this.updateStats();
         this.updateSubredditFilter();
-        this.updateUserBadge(singleUser);
+        if (summary.isSingleUser) {
+            this.updateUserBadge(summary.topAuthor);
+        } else {
+            this.updateDumpBadge(summary.topSubreddit, summary.authorCount);
+        }
         this.showClearButton();
         this.saveDirBtn.style.display = 'inline-block';
 
@@ -513,7 +457,15 @@ class RedditActivityApp {
         const posts = allData.filter(item => item.Type === 'Post').length;
         const comments = allData.filter(item => item.Type === 'Comment').length;
 
-        let statusMsg = `✅ User: u/${singleUser} — ${allData.length} items (${posts} posts, ${comments} comments)`;
+        let statusMsg;
+        if (summary.isSingleUser) {
+            statusMsg = `✅ User: u/${summary.topAuthor} — ${allData.length} items ` +
+                `(${posts} posts, ${comments} comments)`;
+        } else {
+            const where = summary.topSubreddit ? `r/${summary.topSubreddit} dump` : 'Multi-user data';
+            statusMsg = `✅ ${where} — ${allData.length} items (${posts} posts, ${comments} comments) ` +
+                `from ${summary.authorCount} authors`;
+        }
         if (this.filesLoaded.length > 1) {
             statusMsg += ` from ${this.filesLoaded.length} files`;
         }
@@ -524,11 +476,13 @@ class RedditActivityApp {
         this.fileInfo.textContent = statusMsg;
         this.fileInfo.className = 'file-info success';
 
-        // Update upload status with user info
-        this.updateUploadStatus(singleUser, fileBreakdown, errors);
+        this.updateUploadStatus(summary, fileBreakdown, errors);
 
         console.log('Loaded data:', {
-            user: singleUser,
+            mode: summary.isSingleUser ? 'user' : 'subreddit',
+            user: this.currentUser,
+            subreddit: this.currentSubreddit,
+            authors: summary.authorCount,
             totalItems: allData.length,
             posts: posts,
             comments: comments,
@@ -564,7 +518,7 @@ class RedditActivityApp {
         const cleanUser = username.replace(/^u\//i, '').trim();
         const hasRange = range.after !== null || range.before !== null;
 
-        // Clear existing data first (single user only)
+        // Clear existing data first
         this.clearData();
         this.isProcessing = true;
 
@@ -574,12 +528,25 @@ class RedditActivityApp {
         this.apiProgressBar.style.width = '0%';
 
         try {
-            // Best-effort summary so the progress bar has a real denominator.
-            // Skip it when a range is selected: totals would describe the whole account.
-            let summary = null;
-            if (!hasRange) {
+            // Totals are best-effort and only feed the progress display; the
+            // downloaded range always stays exactly as the user entered it.
+            let expectedPosts = 0;
+            let expectedComments = 0;
+
+            if (hasRange) {
+                const counts = await ArcticApiClient.countActivityInRange(cleanUser, {
+                    after: range.after,
+                    before: range.before
+                });
+                if (counts) {
+                    expectedPosts = counts.posts;
+                    expectedComments = counts.comments;
+                }
+            } else {
                 try {
-                    summary = await ArcticApiClient.fetchUserSummary(cleanUser);
+                    const summary = await ArcticApiClient.fetchUserSummary(cleanUser);
+                    expectedPosts = summary ? summary.numPosts : 0;
+                    expectedComments = summary ? summary.numComments : 0;
                 } catch (err) {
                     console.warn('Could not load activity summary:', err);
                 }
@@ -588,8 +555,8 @@ class RedditActivityApp {
             const items = await ArcticApiClient.fetchUserHistory(cleanUser, {
                 after: range.after,
                 before: range.before,
-                expectedPosts: summary ? summary.numPosts : 0,
-                expectedComments: summary ? summary.numComments : 0
+                expectedPosts: expectedPosts,
+                expectedComments: expectedComments
             }, (progress) => this.updateApiProgress(progress));
 
             if (items.length === 0) {
@@ -600,9 +567,9 @@ class RedditActivityApp {
                 return;
             }
 
-            // Detect user from fetched data
-            const detectedUser = this.detectUser(items);
-            this.currentUser = detectedUser || cleanUser;
+            // Items are all from the requested author
+            this.currentUser = cleanUser;
+            this.currentSubreddit = null;
 
             // Set data
             this.renderer.setData(items);
@@ -654,23 +621,27 @@ class RedditActivityApp {
     }
 
     /**
-     * Render download progress. Uses the account's total activity count as the
-     * denominator when it is known, otherwise a conservative estimate.
+     * Render download progress: requests completed vs requests required.
+     * The totals are a best-effort estimate and are display-only — they never
+     * bound, trim or stop the actual fetch.
      */
     updateApiProgress(progress) {
-        const label = progress.currentType === 'posts'
-            ? `Fetching posts... (${progress.posts} found)`
-            : `Fetching comments... (${progress.comments} found)`;
+        const limit = (typeof ArcticApiClient !== 'undefined' && ArcticApiClient.PAGE_LIMIT) || 100;
+        const totalRequests = Math.ceil((progress.expectedPosts || 0) / limit) +
+            Math.ceil((progress.expectedComments || 0) / limit);
+        const requestsMade = progress.requestsMade || 0;
+        const type = progress.currentType === 'posts' ? 'posts' : 'comments';
+
+        const requestsLabel = totalRequests > 0
+            ? `${requestsMade} of ${totalRequests} requests`
+            : `${requestsMade} request${requestsMade === 1 ? '' : 's'}`;
 
         this.apiProgressText.textContent =
-            `${label} — ${progress.total} items downloaded`;
+            `Fetching ${type} — ${requestsLabel} (${progress.total.toLocaleString()} items)`;
 
         let percent;
-        if (progress.expectedTotal > 0) {
-            const done = progress.currentType === 'posts'
-                ? progress.posts
-                : progress.posts + progress.comments;
-            percent = Math.min(99, Math.round((done / progress.expectedTotal) * 100));
+        if (totalRequests > 0) {
+            percent = Math.min(99, Math.round((requestsMade / totalRequests) * 100));
         } else {
             // Unknown total: approach 90% asymptotically.
             percent = Math.min(90, Math.round((1 - 1 / (1 + progress.total / 200)) * 100));
@@ -692,7 +663,9 @@ class RedditActivityApp {
         }
 
         const stamp = Date.now();
-        const names = ActivityExporter.filenames(this.currentUser, stamp);
+        const nameBase = this.currentUser ||
+            (this.currentSubreddit ? `r_${this.currentSubreddit}` : 'export');
+        const names = ActivityExporter.filenames(nameBase, stamp);
         const rawText = ActivityExporter.buildRawJsonl(this.accumulatedData);
         const cleanText = ActivityExporter.buildCleanText(this.accumulatedData);
 
@@ -763,12 +736,34 @@ class RedditActivityApp {
      */
     updateUserBadge(user) {
         if (!this.userBadge) return;
+        const avatar = this.userBadge.querySelector('.user-badge-avatar');
+        if (avatar) avatar.textContent = '👤';
         // Update the name span instead of replacing the badge's markup.
         const name = this.userBadge.querySelector('.user-badge-name');
         if (name) {
             name.textContent = `u/${user}`;
         } else {
             this.userBadge.textContent = `👤 u/${user}`;
+        }
+        this.userBadge.style.display = 'inline-block';
+    }
+
+    /**
+     * Badge for subreddit dumps / multi-author datasets.
+     */
+    updateDumpBadge(subreddit, authorCount) {
+        if (!this.userBadge) return;
+        const avatar = this.userBadge.querySelector('.user-badge-avatar');
+        if (avatar) avatar.textContent = '📚';
+
+        const label = subreddit
+            ? `r/${subreddit} · ${authorCount} authors`
+            : `${authorCount} authors`;
+        const name = this.userBadge.querySelector('.user-badge-name');
+        if (name) {
+            name.textContent = label;
+        } else {
+            this.userBadge.textContent = `📚 ${label}`;
         }
         this.userBadge.style.display = 'inline-block';
     }
@@ -783,11 +778,16 @@ class RedditActivityApp {
     /**
      * Update upload status display
      */
-    updateUploadStatus(user, fileBreakdown, errors) {
+    updateUploadStatus(summary, fileBreakdown, errors) {
+        const who = summary.isSingleUser
+            ? `👤 u/${summary.topAuthor} — user export`
+            : `📚 ${summary.topSubreddit ? `r/${summary.topSubreddit} dump` : 'Multi-user data'} — ` +
+              `${summary.authorCount} authors`;
+
         let html = `
             <div class="upload-status-item">
                 <span class="status-dot loaded"></span>
-                👤 u/${user} — all files belong to this user
+                ${who}
             </div>
             <div class="upload-status-item" style="font-size:0.75rem;color:#6a7a9a;max-width:100%;word-break:break-all;">
                 📁 ${fileBreakdown}
@@ -813,6 +813,7 @@ class RedditActivityApp {
         this.accumulatedData = [];
         this.filesLoaded = [];
         this.currentUser = null;
+        this.currentSubreddit = null;
         this.uploadStatus.innerHTML = '';
         this.uploadStatus.style.display = 'none';
         this.clearBtn.style.display = 'none';

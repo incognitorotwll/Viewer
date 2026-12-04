@@ -87,6 +87,8 @@ class ArcticApiClient {
         const allItems = [];
         let postCount = 0;
         let commentCount = 0;
+        let postRequests = 0;
+        let commentRequests = 0;
 
         const report = (currentType) => {
             if (!onProgress) return;
@@ -97,27 +99,70 @@ class ArcticApiClient {
                 expectedPosts,
                 expectedComments,
                 expectedTotal: expectedPosts + expectedComments,
+                requestsMade: postRequests + commentRequests,
+                postRequests,
+                commentRequests,
                 currentType
             });
         };
 
         // Fetch posts
         report('posts');
-        const posts = await this._paginatedFetch('posts', cleanUser, range, (count) => {
+        const posts = await this._paginatedFetch('posts', cleanUser, range, (count, requests) => {
             postCount = count;
+            postRequests = requests;
             report('posts');
         });
         allItems.push(...posts.map(p => CSVParser.normalizeItem(p)));
 
         // Fetch comments
         report('comments');
-        const comments = await this._paginatedFetch('comments', cleanUser, range, (count) => {
+        const comments = await this._paginatedFetch('comments', cleanUser, range, (count, requests) => {
             commentCount = count;
+            commentRequests = requests;
             report('comments');
         });
         allItems.push(...comments.map(c => CSVParser.normalizeItem(c)));
 
         return allItems;
+    }
+
+    /**
+     * Best-effort count of items inside a date range, used only to display
+     * request progress. Counts are estimates: they must never bound, trim or
+     * stop the actual download.
+     *
+     * @returns {Promise<null|{posts: number, comments: number}>} null on failure
+     */
+    static async countActivityInRange(username, range = {}) {
+        const cleanUser = this.cleanUsername(username);
+        if (!cleanUser) return null;
+
+        const countType = async (type) => {
+            const params = new URLSearchParams({
+                aggregate: 'created_utc',
+                frequency: 'year',
+                author: cleanUser
+            });
+            if (range.after) params.set('after', range.after);
+            if (range.before) params.set('before', range.before);
+
+            const response = await this._requestWithRetry(
+                `${this.BASE_URL}/${type}/search/aggregate?${params}`, 2);
+            const buckets = (response && response.data) || [];
+            return buckets.reduce((sum, bucket) => sum + (parseInt(bucket.count, 10) || 0), 0);
+        };
+
+        try {
+            const posts = await countType('posts');
+            await this._sleep(300);
+            const comments = await countType('comments');
+            return { posts, comments };
+        } catch (err) {
+            // Aggregates time out on large accounts; the bar just stays approximate.
+            console.warn('Range count unavailable:', err.message);
+            return null;
+        }
     }
 
     /**
@@ -131,6 +176,7 @@ class ArcticApiClient {
         let after = range.after;
         let lastCursor = null;
         let page = 0;
+        let requestsMade = 0;
 
         while (page < this.MAX_PAGES) {
             const params = new URLSearchParams({
@@ -143,6 +189,7 @@ class ArcticApiClient {
 
             const url = `${endpoint}?${params}`;
             const response = await this._requestWithRetry(url);
+            requestsMade++;
             const data = response.data || [];
 
             if (data.length === 0) break;
@@ -153,7 +200,7 @@ class ArcticApiClient {
                 if (key) seenIds.add(key);
                 allResults.push(item);
             }
-            onProgress?.(allResults.length);
+            onProgress?.(allResults.length, requestsMade);
 
             // A short page means we've reached the end (or the before bound).
             if (data.length < this.PAGE_LIMIT) break;

@@ -120,6 +120,7 @@ test('fetchUserHistory sends the date range and paginates with an exclusive curs
 
     assert.ok(progress.some(p => p.currentType === 'posts' && p.posts === 103));
     assert.ok(progress.some(p => p.expectedTotal === 103));
+    assert.ok(progress.some(p => p.currentType === 'posts' && p.requestsMade === 2));
 });
 
 test('fetchUserHistory drops duplicate ids across pages', async () => {
@@ -170,4 +171,49 @@ test('a user with no activity returns an empty list', async () => {
     const client = makeClient(async () => jsonResponse({ data: [] }));
     const items = await client.fetchUserHistory('nobody', {});
     assert.deepEqual(items, []);
+});
+
+test('countActivityInRange sums aggregate buckets', async () => {
+    const urls = [];
+    const client = makeClient(async (url) => {
+        urls.push(new URL(url));
+        if (new URL(url).pathname.includes('/posts/')) {
+            return jsonResponse({ data: [{ count: '120' }, { count: '80' }] });
+        }
+        return jsonResponse({ data: [{ count: '30' }] });
+    });
+    client._sleep = async () => {};
+
+    const counts = await client.countActivityInRange('alice', { after: 100, before: 200 });
+
+    assert.deepEqual(counts, { posts: 200, comments: 30 });
+    assert.equal(urls.length, 2);
+    assert.equal(urls[0].searchParams.get('aggregate'), 'created_utc');
+    assert.equal(urls[0].searchParams.get('frequency'), 'year');
+    assert.equal(urls[0].searchParams.get('author'), 'alice');
+    assert.equal(urls[0].searchParams.get('after'), '100');
+    assert.equal(urls[0].searchParams.get('before'), '200');
+});
+
+test('countActivityInRange returns null when the aggregate fails', async () => {
+    const client = makeClient(async () => jsonResponse({ error: 'Timeout. Maybe slow down a bit' }, 422));
+    client._sleep = async () => {};
+
+    assert.equal(await client.countActivityInRange('alice', {}), null);
+});
+
+test('an underreported estimate never truncates the download', async () => {
+    const page1 = Array.from({ length: 100 }, (_, i) => post(`p${i}`, 1000 + i));
+    const page2 = [post('p100', 1100), post('p101', 1101), post('p102', 1102)];
+    const pages = [page1, page2];
+    let index = 0;
+
+    const client = makeClient(async (url) => {
+        if (new URL(url).pathname.endsWith('/comments/search')) return jsonResponse({ data: [] });
+        return jsonResponse({ data: pages[index++] || [] });
+    });
+    client.DELAY_MS = 0;
+
+    const items = await client.fetchUserHistory('alice', { expectedPosts: 5, expectedComments: 0 });
+    assert.equal(items.length, 103);
 });
