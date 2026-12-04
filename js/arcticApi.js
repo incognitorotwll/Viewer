@@ -89,6 +89,7 @@ class ArcticApiClient {
         let commentCount = 0;
         let postRequests = 0;
         let commentRequests = 0;
+        const warnings = [];
 
         const report = (currentType) => {
             if (!onProgress) return;
@@ -106,23 +107,49 @@ class ArcticApiClient {
             });
         };
 
-        // Fetch posts
+        const notifyWarning = (warning) => {
+            warnings.push(warning);
+            if (typeof options.onWarning === 'function') {
+                try { options.onWarning(warning); } catch (e) { /* listener errors are not fatal */ }
+            }
+        };
+
+        // Each type is fetched independently: a timeout in one must not discard
+        // the other, and pages already received must survive.
+        let posts = [];
         report('posts');
-        const posts = await this._paginatedFetch('posts', cleanUser, range, (count, requests) => {
-            postCount = count;
-            postRequests = requests;
-            report('posts');
-        });
+        try {
+            posts = await this._paginatedFetch('posts', cleanUser, range, (count, requests) => {
+                postCount = count;
+                postRequests = requests;
+                report('posts');
+            }, notifyWarning);
+        } catch (err) {
+            notifyWarning({ type: 'posts', items: 0, error: err });
+        }
         allItems.push(...posts.map(p => CSVParser.normalizeItem(p)));
 
-        // Fetch comments
+        // Small pause before switching endpoints, especially after a timeout.
+        await this._sleep(300);
+
+        let comments = [];
         report('comments');
-        const comments = await this._paginatedFetch('comments', cleanUser, range, (count, requests) => {
-            commentCount = count;
-            commentRequests = requests;
-            report('comments');
-        });
+        try {
+            comments = await this._paginatedFetch('comments', cleanUser, range, (count, requests) => {
+                commentCount = count;
+                commentRequests = requests;
+                report('comments');
+            }, notifyWarning);
+        } catch (err) {
+            notifyWarning({ type: 'comments', items: 0, error: err });
+        }
         allItems.push(...comments.map(c => CSVParser.normalizeItem(c)));
+
+        // Nothing at all came back and something failed: surface the error so the
+        // UI does not report "no activity" for what was really a timeout.
+        if (allItems.length === 0 && warnings.length > 0) {
+            throw warnings[0].error;
+        }
 
         return allItems;
     }
@@ -169,7 +196,7 @@ class ArcticApiClient {
      * Paginate through a search endpoint using created_utc as an exclusive cursor.
      * Duplicate ids are dropped defensively.
      */
-    static async _paginatedFetch(type, author, range = {}, onProgress) {
+    static async _paginatedFetch(type, author, range = {}, onProgress, onWarning) {
         const endpoint = `${this.BASE_URL}/${type}/search`;
         const allResults = [];
         const seenIds = new Set();
@@ -188,7 +215,21 @@ class ArcticApiClient {
             if (range.before) params.set('before', range.before);
 
             const url = `${endpoint}?${params}`;
-            const response = await this._requestWithRetry(url);
+            let response;
+            try {
+                response = await this._requestWithRetry(url);
+            } catch (err) {
+                // Keep whatever this type already returned; only a failure on
+                // the very first page is fatal for this type.
+                if (allResults.length === 0) throw err;
+                onWarning?.({
+                    type,
+                    items: allResults.length,
+                    error: err,
+                    message: `${type} stopped after ${allResults.length} items`
+                });
+                break;
+            }
             requestsMade++;
             const data = response.data || [];
 

@@ -48,6 +48,7 @@ class RedditActivityApp {
         this.accumulatedData = [];
         this.currentUser = null;
         this.currentSubreddit = null;
+        this.fetchWarnings = [];
         this.filesLoaded = [];
         this.isProcessing = false;
 
@@ -524,6 +525,7 @@ class RedditActivityApp {
         // Clear existing data first
         this.clearData();
         this.isProcessing = true;
+        this.fetchWarnings = [];
 
         // Show progress
         this.apiProgress.style.display = 'block';
@@ -559,7 +561,8 @@ class RedditActivityApp {
                 after: range.after,
                 before: range.before,
                 expectedPosts: expectedPosts,
-                expectedComments: expectedComments
+                expectedComments: expectedComments,
+                onWarning: (warning) => this.fetchWarnings.push(warning)
             }, (progress) => this.updateApiProgress(progress));
 
             if (items.length === 0) {
@@ -590,14 +593,23 @@ class RedditActivityApp {
             const posts = items.filter(i => i.Type === 'Post').length;
             const comments = items.filter(i => i.Type === 'Comment').length;
             const rangeLabel = hasRange ? ' (selected date range)' : '';
+            const partial = this.fetchWarnings || [];
+            const partialLabel = partial.length
+                ? ` ⚠️ partial: ${partial.map(w => `${w.type} stopped after ${w.items} item${w.items === 1 ? '' : 's'}`).join('; ')}`
+                : '';
             this.fileInfo.textContent = `✅ u/${this.currentUser} — ${items.length} items ` +
-                `(${posts} posts, ${comments} comments) fetched from API${rangeLabel}`;
+                `(${posts} posts, ${comments} comments) fetched from API${rangeLabel}${partialLabel}`;
             this.fileInfo.className = 'file-info success';
 
             // Update upload status
             const rangeDetail = hasRange
                 ? `🗓️ ${this.rangeFrom.value || 'earliest'} → ${this.rangeTo.value || 'latest'}`
                 : '🗓️ All available activity';
+            const partialRow = partial.length
+                ? `<div class="upload-status-item" style="color:#fbbf24;font-size:0.75rem;">
+                       ⚠️ Timeout mid-download — kept what was received. Refresh the range to fetch the rest.
+                   </div>`
+                : '';
             this.uploadStatus.innerHTML = `
                 <div class="upload-status-item">
                     <span class="status-dot loaded"></span>
@@ -606,12 +618,15 @@ class RedditActivityApp {
                 <div class="upload-status-item" style="font-size:0.75rem;color:#6a7a9a;">
                     ${rangeDetail}
                 </div>
+                ${partialRow}
             `;
             this.uploadStatus.style.display = 'flex';
 
             // Complete progress
             this.apiProgressBar.style.width = '100%';
-            this.apiProgressText.textContent = `✅ Fetched ${items.length} items for u/${this.currentUser}`;
+            this.apiProgressText.textContent = partial.length
+                ? `⚠️ Fetched ${items.length} items (partial) for u/${this.currentUser}`
+                : `✅ Fetched ${items.length} items for u/${this.currentUser}`;
             setTimeout(() => { this.apiProgress.style.display = 'none'; }, 3000);
 
         } catch (err) {

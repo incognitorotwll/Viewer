@@ -459,3 +459,32 @@ test('a new upload wipes the previously loaded dataset', async () => {
     assert.equal(app.currentUser, null);
     assert.match(window.document.getElementById('userBadge').textContent, /r\/pics/);
 });
+
+test('a partial fetch still loads the items received and flags the result', async () => {
+    const { window, app } = await createApp();
+    const items = makeItems(window);
+
+    window.__stub = { items };
+    window.eval(`
+        ArcticApiClient.fetchUserSummary = async () => null;
+        ArcticApiClient.fetchUserHistory = async (username, options, onProgress) => {
+            if (options.onWarning) {
+                options.onWarning({ type: 'comments', items: 40, error: new Error('timeout') });
+            }
+            if (onProgress) onProgress({
+                posts: 3, comments: 40, total: 43,
+                expectedPosts: 0, expectedComments: 0,
+                requestsMade: 1, currentType: 'comments'
+            });
+            return window.__stub.items;
+        };
+    `);
+
+    window.document.getElementById('usernameSearchInput').value = 'alice';
+    click(window, window.document.getElementById('fetchUserBtn'));
+    await flush();
+
+    assert.equal(cards(window).length, 3);
+    assert.match(window.document.getElementById('fileInfo').textContent, /partial/i);
+    assert.match(window.document.getElementById('uploadStatus').textContent, /kept what was received/i);
+});

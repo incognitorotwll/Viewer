@@ -164,7 +164,64 @@ test('a non-retryable API error surfaces immediately', async () => {
         () => client.fetchUserHistory('alice', {}),
         /Arctic Shift API error: 400/
     );
-    assert.equal(calls, 1);
+    // Posts and comments are attempted independently; both fail, nothing loaded.
+    assert.equal(calls, 2);
+});
+
+test('a timeout mid-pagination keeps the pages already fetched', async () => {
+    let postCalls = 0;
+    const warnings = [];
+    const client = makeClient(async (url) => {
+        const u = new URL(url);
+        if (u.pathname.endsWith('/comments/search')) return jsonResponse({ data: [] });
+        postCalls++;
+        if (postCalls === 1) {
+            return jsonResponse({ data: Array.from({ length: 100 }, (_, i) => post(`p${i}`, 1000 + i)) });
+        }
+        return jsonResponse({ error: 'Timeout. Maybe slow down a bit' }, 422);
+    });
+    client.DELAY_MS = 0;
+
+    const items = await client.fetchUserHistory('alice', {
+        onWarning: (warning) => warnings.push(warning)
+    });
+
+    assert.equal(items.length, 100);
+    assert.equal(warnings.length, 1);
+    assert.equal(warnings[0].type, 'posts');
+    assert.equal(warnings[0].items, 100);
+});
+
+test('a failed type does not discard the other type', async () => {
+    const warnings = [];
+    const client = makeClient(async (url) => {
+        const u = new URL(url);
+        if (u.pathname.endsWith('/posts/search')) {
+            return jsonResponse({ error: 'Timeout. Maybe slow down a bit' }, 422);
+        }
+        return jsonResponse({ data: [{ id: 'c1', subreddit: 'news', body: 'still here', author: 'alice', created_utc: 5000 }] });
+    });
+    client.DELAY_MS = 0;
+
+    const items = await client.fetchUserHistory('alice', {
+        onWarning: (warning) => warnings.push(warning)
+    });
+
+    assert.equal(items.length, 1);
+    assert.equal(items[0].Content, 'still here');
+    assert.equal(warnings.length, 1);
+    assert.equal(warnings[0].type, 'posts');
+    assert.equal(warnings[0].items, 0);
+});
+
+test('total failure throws instead of reporting no activity', async () => {
+    const client = makeClient(async () => jsonResponse({ error: 'Timeout. Maybe slow down a bit' }, 422));
+    client.DELAY_MS = 0;
+
+    await assert.rejects(
+        () => client.fetchUserHistory('alice', {}),
+        /timed out/i
+    );
 });
 
 test('a user with no activity returns an empty list', async () => {

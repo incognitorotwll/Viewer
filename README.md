@@ -85,6 +85,8 @@ The suite uses Node's test runner and jsdom:
 
 - The API is a free community service with dynamic rate limits and query timeouts.
   Large accounts over a wide range may time out; narrow the range and retry.
+- A timeout mid-download no longer loses data: pages already received are kept and
+  the result is flagged as partial. Retry the same range to fetch the remainder.
 - Pagination walks forward with an exclusive `created_utc` cursor. If more than 100
   items from one account share the exact same second, the boundary second can be
   skipped — negligible for normal accounts.
